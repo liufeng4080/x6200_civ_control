@@ -16,7 +16,10 @@ Operate the `auto_x6200` client (Python 3 stdlib only) to send CW or FT8 through
    - `/etc/udev/rules.d/60-x6200-usb-nosuspend.rules` sets `power/control=on` and `autosuspend_delay_ms=-1` for the RTL8723DU dongle
    - `/etc/udev/rules.d/60-x6200-bt-off.rules` soft-blocks Bluetooth
    - `/etc/modprobe.d/60-x6200-wifi-nopm.conf` loads the driver with `rtw_power_mgnt=0 rtw_ips_mode=0 rtw_enusbss=0`
-   - `/etc/init.d/S50x6200-pm` re-applies all of the above after the network starts, because this firmware does not replay udev `add` events for devices enumerated before udevd
+   - `/etc/NetworkManager/conf.d/60-x6200-wlan1-unmanaged.conf` marks `wlan1` unmanaged
+   - `/etc/init.d/S50x6200-pm` re-applies all of the above after the network starts, because this firmware does not replay udev `add` events for devices enumerated before udevd. It also brings `wlan1` down.
+
+   `wlan0` and `wlan1` are two interfaces on the same RTL8723DU phy, not two radios. NetworkManager leaves `wlan1` up and scans on it periodically; because the phy has a single channel, each scan pulls the radio off-channel and stalls `wlan0` LAN audio for hundreds of milliseconds. Keep `wlan1` down and unmanaged; it carries no traffic and has no IP.
 
    A factory reflash wipes these files and resets the driver to `rtw_power_mgnt=2 rtw_ips_mode=1` (inactive power save). That alone drops about 75 percent of 1400-byte bursts and stalls LAN audio after idle. Re-apply at runtime without rebooting:
    ```bash
@@ -24,7 +27,11 @@ Operate the `auto_x6200` client (Python 3 stdlib only) to send CW or FT8 through
    echo 0 > /sys/module/8723du/parameters/rtw_power_mgnt
    echo 0 > /sys/module/8723du/parameters/rtw_ips_mode
    nmcli connection modify wifi-8 802-11-wireless.powersave 2
+   ip link set wlan1 down
+   nmcli device set wlan1 managed no
    ```
+
+   Verify `wlan1` is really off: `ip link show wlan1` must not show the `UP` flag and `cat /sys/class/net/wlan1/operstate` must print `down`. `nmcli device status` should list it as `unmanaged`.
 
    `power/control` still reads `auto` after boot since the driver re-enables runtime PM; the `-1` delay is what prevents suspension and is left untouched by the driver. Verify with `cat /sys/bus/usb/devices/1-1/power/autosuspend_delay_ms`, which must print `-1`. Only if that file is missing or differs, re-apply manually:
    ```bash
@@ -103,6 +110,7 @@ Network completion is not success. Ask the operator to confirm decode on WSJT-X 
 | Audio stops after about 6 s, PTT stays TX | Missing periodic PTT readback, or radio USB power management re-enabled | Keep `tx_monitor`, re-apply preflight step 3 |
 | PTT never acknowledged, status stays RX | Post-reboot zombie session (`conninfo` shows `busy=1`) | Power-cycle the radio, then retry |
 | Many retransmit requests during TX | Wi-Fi link degraded | Re-run preflight steps 3 and 4 |
+| Latency spikes to hundreds of ms with 0 percent loss | `wlan1` is up and NetworkManager scans on it, taking the shared phy off-channel | Keep `wlan1` down and unmanaged (preflight step 4) |
 | DT about 2 s | The FT8 path regressed to blocking PTT confirmation or an old mirror is running | Confirm FT8 uses `ptt_on_fire()` with zero lead; do not add a pre-slot PTT delay |
 | ACK arrives only after the 2 s retry but received DT is about 0.1 s | Observed normal radio behavior; protocol confirmation is delayed, RF is not | No action; keep the background retry and 4 s watchdog |
 | `U-DIG 回读为 01/00/01` right after `CI-V open` | First `26 00 01 01 01` frame is dropped on a freshly opened CI-V channel, especially after a reflash | Nothing to do: `set_udig` retries up to 3 times with a 0.3 s gap and still refuses PTT unless it reads back `01/01/01` |
